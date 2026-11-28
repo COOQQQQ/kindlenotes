@@ -1,0 +1,40 @@
+name: Build RSS feeds
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 23 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build feeds
+        run: |
+          python3 scripts/build_feeds.py \
+            --out feeds \
+            --max-people 10 \
+            --max-banyuetan 10 \
+            --per-people 10 \
+            --per-banyuetan 10 \
+            --base-url "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/feeds"
+      - name: Commit feeds
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add feeds/
+          if git diff --staged --quiet; then
+            echo "Feeds unchanged"
+          else
+            git commit -m "chore: refresh RSS feeds"
+            git push
+          fi
