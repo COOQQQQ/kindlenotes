@@ -1,0 +1,95 @@
+# -*- coding: utf-8 -*-
+"""
+半月谈（日更时评）
+
+数据源：半月谈网 http://www.banyuetan.org/ 栏目页
+说明：官网无 RSS（自动发现与常见 feed 路径均返回网页），因此直接抓栏目页。
+      半月谈杂志本身是半月刊，每日推送拿到的是网站/公众号的日更时评，
+      不是整期杂志。
+用法：把本文件放到 Calibre-News-Delivery 仓库根目录即可，
+      不需要写进 recipe_list.txt。
+"""
+from __future__ import unicode_literals
+import re
+from urllib.parse import urljoin
+
+from calibre.web.feeds.news import BasicNewsRecipe
+
+
+class BanyueTan(BasicNewsRecipe):
+    title = '半月谈'
+    __author__ = 'Calibre News Delivery'
+    description = '半月谈网 今日谈 / 评论 / 要闻 / 时政讲解'
+    language = 'zh'
+    encoding = 'utf-8'
+    category = 'news, magazine, china'
+    publisher = '半月谈杂志社'
+
+    no_stylesheets = True
+    remove_javascript = True
+    timeout = 40
+    delay = 1
+    simultaneous_downloads = 3
+    recursions = 0          # 只取文章第 1 页；多页文章可能不完整
+    DAILY_LIMIT = 10         # 每源 10 篇（两个源合计 20 篇）
+    max_articles_per_feed = 10
+    ignore_duplicate_articles = {'title', 'url'}
+
+    # 文章正文容器：<div class="detail_content" id="detail_content">
+    keep_only_tag = dict(id='detail_content')
+    remove_tags = [
+        dict(name=['script', 'style', 'noscript', 'iframe', 'form']),
+        dict(attrs={'id': 'listPage'}),
+    ]
+    extra_css = (
+        'body { font-size: 1.05em; line-height: 1.6; }'
+        'p { text-indent: 2em; margin: 0.3em 0; }'
+    )
+
+    SECTIONS = [
+        ('今日谈', 'http://www.banyuetan.org/byt/jinritan/index.html'),
+        ('半月谈评论', 'http://www.banyuetan.org/byt/banyuetanpinglun/index.html'),
+        ('要闻', 'http://www.banyuetan.org/byt/yaowen/index.html'),
+        ('时政讲解', 'http://www.banyuetan.org/byt/shizhengjiangjie/index.html'),
+    ]
+
+    def parse_index(self):
+        sections = []
+        for name, url in self.SECTIONS:
+            try:
+                page = self.browser.open(url, timeout=self.timeout).read()
+                page = page.decode('utf-8', 'replace')
+            except Exception:
+                continue
+
+            found = re.findall(
+                r'<a[^>]+href="([^"]*/detail/\d{8}/[^"]+\.html)"[^>]*>(.*?)</a>',
+                page, re.S)
+            seen = set()
+            articles = []
+            for href, text in found:
+                u = urljoin(url, href)
+                if u in seen:
+                    continue
+                seen.add(u)
+                t = re.sub(r'<[^>]+>', '', text)
+                t = re.sub(r'\s+', ' ', t).strip()
+                if not t:
+                    continue
+                articles.append({'title': t, 'url': u})
+            if articles:
+                sections.append((name, articles[:15]))
+        # 轮转取稿并合并成单个 feed，保证总数正好是 DAILY_LIMIT。
+        picked, round_no = [], 0
+        while len(picked) < self.DAILY_LIMIT:
+            added = False
+            for _, arts in sections:
+                if round_no < len(arts):
+                    picked.append(arts[round_no])
+                    added = True
+                    if len(picked) >= self.DAILY_LIMIT:
+                        break
+            if not added:
+                break
+            round_no += 1
+        return [('半月谈', picked)]

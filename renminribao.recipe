@@ -1,0 +1,113 @@
+# -*- coding: utf-8 -*-
+"""
+人民日报（当日版面）
+
+数据源：人民网《人民日报》电子版 http://paper.people.com.cn/rmrb/
+说明：人民网 rss/*.xml 已停更（要闻快讯停在 2016 年，其余停在 2025-06），
+      因此不能订阅 RSS，改为直接抓取当天各版面。
+用法：把本文件放到 Calibre-News-Delivery 仓库根目录即可，
+      不需要写进 recipe_list.txt（workflow 会自动扫描根目录 *.recipe）。
+"""
+from __future__ import unicode_literals
+import re
+from datetime import datetime, timedelta
+from urllib.parse import urljoin
+
+from calibre.web.feeds.news import BasicNewsRecipe
+
+
+class RenminRibao(BasicNewsRecipe):
+    title = '人民日报'
+    __author__ = 'Calibre News Delivery'
+    description = '《人民日报》当日各版文章（人民网电子版）'
+    language = 'zh'
+    encoding = 'utf-8'
+    category = 'news, newspaper, china'
+    publisher = '人民日报社'
+
+    no_stylesheets = True
+    remove_javascript = True
+    timeout = 40
+    delay = 1
+    simultaneous_downloads = 4
+    recursions = 0
+    DAILY_LIMIT = 10         # 每源 10 篇（两个源合计 20 篇）
+    max_articles_per_feed = 10
+    ignore_duplicate_articles = {'title', 'url'}
+
+    # 文章正文容器：<div id="ozoom">
+    # 若个别版面抓出来是空白，可改成 dict(attrs={'class': 'article'})
+    keep_only_tag = dict(id='ozoom')
+    remove_tags = [
+        dict(name=['script', 'style', 'noscript', 'iframe', 'form']),
+    ]
+    extra_css = (
+        'body { font-size: 1.05em; line-height: 1.6; }'
+        'p { text-indent: 2em; margin: 0.3em 0; }'
+    )
+
+    INDEX = 'http://paper.people.com.cn/rmrb/pc/layout/index.html'
+
+    def parse_index(self):
+        # 用「北京时间」定位当天报纸：即便把 cron 设成 UTC 23:00（北京 07:00），
+        # 也不会因为 UTC 还停在昨天而抓到前一天的版面。
+        bj = datetime.utcnow() + timedelta(hours=8)
+        fallback_day = bj.strftime('%Y%m/%d')
+
+        try:
+            raw = self.browser.open(self.INDEX, timeout=self.timeout).read()
+            raw = raw.decode('utf-8', 'replace')
+        except Exception:
+            raw = ''
+
+        # 首页会直接给出最新一期的日期路径，例如 202611/28；抓不到才用计算值
+        m = re.search(r'href="(\d{6}/\d{2})/node_01\.html"', raw)
+        day = m.group(1) if m else fallback_day
+        base = 'http://paper.people.com.cn/rmrb/pc/layout/%s/' % day
+
+        # 版面号从首页链接取；取不到就试 01~12 版
+        nums = sorted(set(re.findall(r'node_(\d{2})\.html', raw)))
+        if not nums:
+            nums = ['%02d' % i for i in range(1, 13)]
+
+        sections = []
+        for n in nums:
+            node_url = base + 'node_%s.html' % n
+            try:
+                page = self.browser.open(node_url, timeout=self.timeout).read()
+                page = page.decode('utf-8', 'replace')
+            except Exception:
+                continue
+
+            found = re.findall(
+                r'<a[^>]+href="([^"]*content_\d+\.html)"[^>]*>(.*?)</a>',
+                page, re.S)
+            seen = set()
+            articles = []
+            for href, text in found:
+                url = urljoin(node_url, href)
+                if url in seen:
+                    continue
+                seen.add(url)
+                t = re.sub(r'<[^>]+>', '', text)
+                t = re.sub(r'\s+', ' ', t).strip()
+                if not t:
+                    continue
+                articles.append({'title': t, 'url': url})
+            if articles:
+                sections.append(('%s版' % n, articles))
+        # 轮转取稿：每个版面先各取 1 篇，再取第 2 轮……凑满 DAILY_LIMIT。
+        # 合并成单个 feed，否则每个版面会各自按 max_articles_per_feed 计数。
+        picked, round_no = [], 0
+        while len(picked) < self.DAILY_LIMIT:
+            added = False
+            for _, arts in sections:
+                if round_no < len(arts):
+                    picked.append(arts[round_no])
+                    added = True
+                    if len(picked) >= self.DAILY_LIMIT:
+                        break
+            if not added:
+                break
+            round_no += 1
+        return [('人民日报', picked)]
